@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Lists missing packages; --install adds them (apt, dnf or pacman).
+set -euo pipefail
+mode=${1:---dry-run}
+assume_yes=0 # for containers and CI, where nobody can answer
+if [[ $mode == --install && ${2:-} == --yes ]]; then
+    assume_yes=1
+    set -- "$mode"
+fi
+if (( $# > 1 )) || [[ $mode != --dry-run && $mode != --install && $mode != --help ]]; then
+    printf 'Usage: %s [--dry-run|--install [--yes]]\n' "$0" >&2
+    exit 2
+fi
+if [[ $mode == --help ]]; then
+    printf '%s\n' 'Preview: scripts/install-dependencies' \
+        'Install: scripts/install-dependencies --install (run in your own terminal)' \
+        'Installs the build and desktop libraries using apt, dnf or pacman.' \
+        'Does not build the app, remove packages, enable password skip, or run a system upgrade.'
+    exit 0
+fi
+# Pick the package list for whichever package manager this system has
+if command -v apt-get >/dev/null; then
+    manager=apt
+    install=(apt-get install --no-remove)
+    refresh=(apt-get update)
+    have() { [[ $(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true) == installed ]]; }
+    packages=(
+        build-essential cmake git pkg-config
+        libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev
+        libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+        libnl-genl-3-dev libnl-route-3-dev libxml2-dev libglib2.0-dev
+        libpolkit-agent-1-dev libegl-dev libdrm-dev libva-dev
+        python3 python3-gi gir1.2-gtk-3.0 pkexec
+        desktop-file-utils network-manager rfkill iproute2 procps util-linux
+    )
+elif command -v dnf >/dev/null; then
+    manager=dnf
+    install=(dnf install)
+    refresh=()
+    have() { rpm -q --whatprovides "$1" >/dev/null 2>&1; }
+    packages=(
+        gcc gcc-c++ make cmake git pkgconf-pkg-config kernel-headers
+        SDL2-devel SDL2_image-devel SDL2_ttf-devel
+        libavformat-free-devel libavcodec-free-devel libavutil-free-devel libswscale-free-devel
+        libnl3-devel libxml2-devel glib2-devel polkit-devel
+        mesa-libEGL-devel libdrm-devel libva-devel
+        python3 python3-gobject gtk3 polkit
+        desktop-file-utils NetworkManager procps-ng util-linux
+    )
+elif command -v pacman >/dev/null; then
+    manager=pacman
+    install=(pacman -S --needed)
+    refresh=()
+    have() { pacman -T "$1" >/dev/null 2>&1; }
+    packages=(
+        base-devel cmake git pkgconf
+        sdl2 sdl2_image sdl2_ttf ffmpeg libnl libxml2 glib2 polkit libglvnd libdrm libva
+        python python-gobject gtk3 desktop-file-utils networkmanager procps-ng util-linux
+    )
+else
+    echo 'No supported package manager (apt, dnf or pacman). Install the equivalents of' >&2
+    echo 'the packages listed in this script, then run ./install.sh --no-packages.' >&2
+    exit 1
+fi
+
+missing=()
+for package in "${packages[@]}"; do
+    have "$package" || missing+=("$package")
+done
+if (( ${#missing[@]} == 0 )); then
+    echo 'All required packages are already installed.'
+    exit 0
+fi
+printf 'Missing packages: %s\n' "${missing[*]}"
+if [[ $mode == --dry-run ]]; then
+    printf 'To install them, run: %s --install\n' "$0"
+    exit 0
+fi
+if (( assume_yes )); then
+    if [[ $manager == pacman ]]; then install+=(--noconfirm); else install+=(-y); fi
+fi
+# Containers run as root and have no sudo
+sudo=(sudo)
+(( EUID == 0 )) && sudo=()
+(( ${#refresh[@]} )) && "${sudo[@]}" "${refresh[@]}"
+"${sudo[@]}" "${install[@]}" "${missing[@]}"

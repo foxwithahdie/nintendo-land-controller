@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# For a throwaway Ubuntu or Fedora container (CI uses this): installs what the
+# build needs, then builds the package into dist/. Runs as root.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+if (( EUID != 0 )) || [[ ! -e /.dockerenv && ! -e /run/.containerenv && -z ${CI:-} ]]; then
+    echo 'This installs packages system-wide and is meant for a container. See docs/development.md.' >&2
+    exit 1
+fi
+if command -v apt-get >/dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    "$ROOT/scripts/install-dependencies" --install --yes
+    apt-get install -y -qq file ca-certificates
+else
+    "$ROOT/scripts/install-dependencies" --install --yes
+    dnf install -y rpm-build file
+fi
+git config --global --add safe.directory '*'
+"$ROOT/scripts/build-package"

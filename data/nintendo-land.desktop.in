@@ -1,0 +1,21 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Nintendo Land
+Comment=Play with this computer as your Wii U GamePad
+Exec="@LAUNCHER@" --desktop --setup
+TryExec=@LAUNCHER@
+Icon=@ICON@
+Terminal=false
+Categories=Game;
+Keywords=Wii U;Vanilla;GamePad;controller;
+StartupWMClass=io.github.foxwithahdie.NintendoLand
+Actions=Controller;Restore;
+
+[Desktop Action Controller]
+Name=Test controller
+Exec="@LAUNCHER@" --desktop --controller-test
+
+[Desktop Action Restore]
+Name=Restore Wi-Fi
+Exec="@LAUNCHER@" --desktop --restore-wifi

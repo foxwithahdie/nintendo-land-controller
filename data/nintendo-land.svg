@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Nintendo Land GamePad</title>
+  <path d="M30 24h68c15 0 24 12 24 27v31c0 14-8 22-20 22-7 0-12-4-17-8H43c-5 4-10 8-17 8C14 104 6 96 6 82V51c0-15 9-27 24-27Z" fill="#009AC6"/>
+  <rect x="34" y="35" width="60" height="51" rx="5" fill="#006F91"/>
+  <rect x="38" y="39" width="52" height="43" rx="2" fill="#F3F9FB"/>
+  <path d="m59 50 17 11-17 11Z" fill="#009AC6"/>
+  <g fill="#006F91"><circle cx="21" cy="46" r="8"/><circle cx="107" cy="46" r="8"/></g>
+  <g fill="#F3F9FB"><circle cx="21" cy="46" r="5"/><circle cx="107" cy="46" r="5"/>
+    <path d="M18 63h6v7h7v6h-7v7h-6v-7h-7v-6h7Z"/>
+    <circle cx="107" cy="65" r="3.5"/><circle cx="115" cy="73" r="3.5"/><circle cx="107" cy="81" r="3.5"/><circle cx="99" cy="73" r="3.5"/>
+    <rect x="59" y="90" width="10" height="3" rx="1.5"/>
+  </g>
+</svg>

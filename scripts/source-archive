@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The packages contain GPL-2.0 binaries, so each release also offers the exact
+# source: this project, the patched Vanilla and the wpa_supplicant fork that
+# Vanilla downloads while building. Run after scripts/build-package.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+version=$(sed -n 's/^project(NintendoLand VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt")
+hostap=$(find "$ROOT/build" -type d -path '*/pipe/linux/hostap' -print -quit)
+if [[ -z $hostap ]]; then
+    echo 'Run scripts/build-package first.' >&2
+    exit 1
+fi
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+top=$work/nintendo-land-$version
+mkdir -p "$top" "$ROOT/dist"
+git -C "$ROOT" ls-files -z --cached --others --exclude-standard | tar -C "$ROOT" --null -T - -cf - | tar -C "$top" -xf -
+tar -C "$ROOT" --exclude=vanilla/build --exclude=.git -cf - vanilla | tar -C "$top" -xf -
+mkdir -p "$top/third_party/drc-hostap"
+tar -C "$hostap" --exclude=.git --exclude='*.o' --exclude='*.a' --exclude='*.d' -cf - . |
+    tar -C "$top/third_party/drc-hostap" -xf -
+tar -C "$work" -czf "$ROOT/dist/nintendo-land-$version-source.tar.gz" "nintendo-land-$version"
+echo "Built dist/nintendo-land-$version-source.tar.gz"

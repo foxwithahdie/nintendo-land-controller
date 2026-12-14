@@ -1,0 +1,14 @@
+diff --git a/gui/ui/ui_sdl.c b/gui/ui/ui_sdl.c
+index 0a0eda4..17d0fff 100644
+--- a/gui/ui/ui_sdl.c
++++ b/gui/ui/ui_sdl.c
+@@ -850,7 +850,8 @@ int vui_init_window(vui_context_t *ctx, vui_sdl_context_t *sdl_ctx, Uint32 windo
+         win_h = ctx->screen_height;
+     }
+ 
+-    sdl_ctx->window = SDL_CreateWindow("Vanilla", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, window_flags);
++    const char *app_name = SDL_GetHint(SDL_HINT_APP_NAME);
++    sdl_ctx->window = SDL_CreateWindow(app_name && *app_name ? app_name : "Vanilla", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, window_flags);
+     if (!sdl_ctx->window) {
+         vpilog("Failed to CreateWindow: %s\n", SDL_GetError());
+         return -1;

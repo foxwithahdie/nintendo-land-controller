@@ -1,0 +1,429 @@
+--- a/gui/ui/ui_sdl.c
++++ b/gui/ui/ui_sdl.c
+@@ -59,6 +59,8 @@
+ #include "menu/menu_game.h"
+ #include "platform.h"
+ #include "ui_priv.h"
++#include "ui_sdl_pad.h"
++#include "ui_sdl_pointer.h"
+ #include "ui_util.h"
+ 
+ #ifdef VANILLA_NX_IMU
+@@ -92,6 +94,10 @@
+     int checked;
+ } vui_sdl_cached_texture_t;
+ 
++#define PAD_POINTER_FRAMES 6
++#define PAD_POINTER_PRESS_MS 80   // time to travel from hover to pressed
++#define PAD_POINTER_MIN_TAP_MS 110 // a quick tap still shows the press
++
+ typedef struct {
+     SDL_Window *window;
+ #ifdef VANILLA_ONBOARD_AVAILABLE
+@@ -113,6 +119,12 @@
+     SDL_AudioStream *mic_resampler;
+     SDL_GameController *controller;
+     SDL_GameController *controller_gyros;
++    vui_pad_t pad;
++    SDL_Texture *pointer_tex[PAD_POINTER_FRAMES]; // hover .. pressed (freed with the renderer)
++    int pointer_size;
++    float pointer_press;   // animation position, 0 hovering .. 1 pressed
++    Uint32 pointer_ticks;  // when the animation last advanced
++    Uint32 pointer_tapped; // when the pad was last pressed
+     SDL_Texture *game_tex;
+ #ifdef ANDROID
+     SDL_Texture *android_video_tex;
+@@ -276,6 +288,17 @@
+     ctx->default_key_map[SDL_SCANCODE_VOLUMEDOWN] = VPI_ACTION_VOLUME_DOWN;
+ }
+ 
++// VANILLA_CONTROLLER="vvvv:pppp" (USB vendor:product, hex) picks which pad to
++// use when several are connected. Unset: the first one SDL lists.
++static int is_preferred_controller(int index)
++{
++    const char *want = getenv("VANILLA_CONTROLLER");
++    unsigned vendor, product;
++    return want && sscanf(want, "%x:%x", &vendor, &product) == 2
++        && SDL_JoystickGetDeviceVendor(index) == vendor
++        && SDL_JoystickGetDeviceProduct(index) == product;
++}
++
+ void find_valid_controller(vui_sdl_context_t *sdl_ctx)
+ {
+     // HACK: This is just for the Steam Deck. The Steam Deck provides a "virtual gamepad"
+@@ -304,7 +327,7 @@
+ 		vpilog("  Found %i: %s\n", i, ctrl_name);
+         if (ctrl_name != NULL && !strcmp(ctrl_name, "Steam Virtual Gamepad")) {
+             steam_virtual_gamepad_index = i;
+-        } else if (controller == -1) {
++        } else if (controller == -1 || is_preferred_controller(i)) {
+             controller = i;
+         }
+ 	}
+@@ -566,11 +589,89 @@
+ 	}
+ }
+ 
++static int is_playstation(SDL_GameController *c)
++{
++    return c && SDL_GameControllerGetType(c) == SDL_CONTROLLER_TYPE_PS5;
++}
++
++// PlayStation buttons are reported by label position (Cross is SDL "A"). Swap
++// them so Circle/Cross/Triangle/Square sit where the GamePad's A/B/X/Y are.
++static int playstation_face_button(int button)
++{
++    switch (button) {
++    case SDL_CONTROLLER_BUTTON_A: return SDL_CONTROLLER_BUTTON_B;
++    case SDL_CONTROLLER_BUTTON_B: return SDL_CONTROLLER_BUTTON_A;
++    case SDL_CONTROLLER_BUTTON_X: return SDL_CONTROLLER_BUTTON_Y;
++    case SDL_CONTROLLER_BUTTON_Y: return SDL_CONTROLLER_BUTTON_X;
++    default: return button;
++    }
++}
++
++// Draw the touchpad pointer where the finger is on the GamePad picture, easing
++// between hovering and pressed. It goes straight onto the window (not the video
++// texture), so it never ends up in screenshots or recordings. The artwork is in
++// ui_sdl_pointer.h.
++static void draw_pad_pointer(vui_context_t *vui, vui_sdl_context_t *sdl_ctx, SDL_Renderer *renderer)
++{
++    const vui_pad_t *pad = &sdl_ctx->pad;
++    const SDL_Rect *dst = &sdl_ctx->dst_rect;
++
++    // Advance the press animation by the time since the last frame
++    const Uint32 now = SDL_GetTicks();
++    const float step = (now - sdl_ctx->pointer_ticks) / (float) PAD_POINTER_PRESS_MS;
++    sdl_ctx->pointer_ticks = now;
++    if (pad->pressed) {
++        sdl_ctx->pointer_tapped = now;
++    }
++
++    if (!pad->touching || dst->w <= 0 || dst->h <= 0) {
++        sdl_ctx->pointer_press = 0;
++        return;
++    }
++
++    const int down = pad->pressed || now - sdl_ctx->pointer_tapped < PAD_POINTER_MIN_TAP_MS;
++    float press = sdl_ctx->pointer_press + (down ? step : -step);
++    press = press < 0 ? 0 : press > 1 ? 1 : press;
++    sdl_ctx->pointer_press = press;
++
++    // Scale with the window so it looks the same windowed or fullscreen
++    const int size = MIN(dst->w, dst->h) / 7 + 8;
++    if (size != sdl_ctx->pointer_size) {
++        uint8_t *pixels = malloc((size_t) size * size * 4);
++        if (!pixels) {
++            return;
++        }
++        for (int i = 0; i < PAD_POINTER_FRAMES; i++) {
++            SDL_DestroyTexture(sdl_ctx->pointer_tex[i]); // NULL is fine
++            sdl_ctx->pointer_tex[i] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, size, size);
++            vui_pointer_pixels(pixels, size, i / (float) (PAD_POINTER_FRAMES - 1));
++            SDL_UpdateTexture(sdl_ctx->pointer_tex[i], NULL, pixels, size * 4);
++            SDL_SetTextureBlendMode(sdl_ctx->pointer_tex[i], SDL_BLENDMODE_BLEND);
++        }
++        free(pixels);
++        sdl_ctx->pointer_size = size;
++    }
++
++    // GamePad coordinates -> window coordinates (dst_rect handles letterboxing),
++    // placed so the fingertip lands on that point
++    int x, y;
++    vui_pad_point(vui, pad, &x, &y);
++    const SDL_Rect where = {
++        dst->x + x * dst->w / vui->screen_width - (int) (size * VUI_POINTER_TIP_X),
++        dst->y + y * dst->h / vui->screen_height - (int) (size * VUI_POINTER_TIP_Y),
++        size, size
++    };
++    const int frame = (int) (press * (PAD_POINTER_FRAMES - 1) + 0.5f);
++    SDL_RenderCopy(renderer, sdl_ctx->pointer_tex[frame], NULL, &where);
++}
++
+ int vui_sdl_event_thread(void *data)
+ {
+     vui_context_t *vui = (vui_context_t *) data;
+     vui_sdl_context_t *sdl_ctx = (vui_sdl_context_t *) vui->platform_data;
+ 
++    vui_pad_sync(vui, &sdl_ctx->pad);
++
+     SDL_Event ev;
+     // while (!vui->quit) {
+         // while (SDL_WaitEventTimeout(&ev, 100)) {
+@@ -657,6 +758,7 @@
+                 // Handle current controller being removed
+                 if ((sdl_ctx->controller && ev.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->controller)))
+                     || (sdl_ctx->controller_gyros && ev.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->controller_gyros)))) {
++                    vui_pad_reset(vui, &sdl_ctx->pad);
+                     if (sdl_ctx->controller) {
+                         SDL_GameControllerClose(sdl_ctx->controller);
+                         sdl_ctx->controller = NULL;
+@@ -674,6 +776,23 @@
+                     int btn_idx = ev.cbutton.button;
+                     int vanilla_btn;
+ 
++                    if (is_playstation(sdl_ctx->controller)) {
++                        if (btn_idx == SDL_CONTROLLER_BUTTON_TOUCHPAD) {
++                            vui_pad_click(vui, &sdl_ctx->pad, ev.cbutton.state == SDL_PRESSED);
++                            break;
++                        }
++                        if (btn_idx == SDL_CONTROLLER_BUTTON_MISC1) {
++                            // Mute button: show/hide the overlay. Only in game,
++                            // because Escape on the main menu quits.
++                            if (ev.cbutton.state == SDL_PRESSED && vui->game_mode) {
++                                vui_pad_reset(vui, &sdl_ctx->pad);
++                                vpi_menu_action(vui, VPI_ACTION_ESCAPE);
++                            }
++                            break;
++                        }
++                        btn_idx = playstation_face_button(btn_idx);
++                    }
++
+                     // First try to read from config. If unmapped, fallback to default.
+                     vanilla_btn = vpi_config.buttonmap[btn_idx];
+                     if (vanilla_btn == VPI_CONFIG_UNMAPPED) {
+@@ -744,6 +863,19 @@
+                     }
+                 }
+                 break;
++            case SDL_CONTROLLERTOUCHPADDOWN:
++            case SDL_CONTROLLERTOUCHPADMOTION:
++            case SDL_CONTROLLERTOUCHPADUP:
++                if (is_playstation(sdl_ctx->controller)
++                    && ev.ctouchpad.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->controller))
++                    && ev.ctouchpad.touchpad == 0 && ev.ctouchpad.finger == 0) {
++                    if (ev.type == SDL_CONTROLLERTOUCHPADUP) {
++                        vui_pad_lift(vui, &sdl_ctx->pad);
++                    } else {
++                        vui_pad_finger(vui, &sdl_ctx->pad, ev.ctouchpad.x, ev.ctouchpad.y);
++                    }
++                }
++                break;
+             case SDL_CONTROLLERSENSORUPDATE:
+                 if (ev.csensor.sensor == SDL_SENSOR_ACCEL) {
+                     vanilla_set_button(VANILLA_SENSOR_ACCEL_X, pack_float(ev.csensor.data[0]));
+@@ -2634,6 +2766,8 @@
+         SDL_RenderClear(renderer);
+         SDL_RenderCopy(renderer, main_tex, NULL, dst_rect);
+ 
++        draw_pad_pointer(vui, sdl_ctx, renderer);
++
+         // Flip surfaces
+         SDL_RenderPresent(renderer);
+     }
+--- /dev/null
++++ b/gui/ui/ui_sdl_pad.h
+@@ -0,0 +1,109 @@
++#ifndef VANILLA_UI_SDL_PAD_H
++#define VANILLA_UI_SDL_PAD_H
++
++/*
++ * Controller touchpad as the GamePad touchscreen (DualSense).
++ *
++ * The pad surface maps onto the whole GamePad picture: a resting finger only
++ * shows a pointer, pressing the pad down touches, sliding while pressed drags.
++ */
++
++#include <vanilla.h>
++
++#include "ui_priv.h" // full vui_context_t definition
++
++typedef struct {
++    int touching;
++    int pressed;
++    int pressed_in_game; // where the press was sent, so release goes there too
++    float x;             // 0..1 across the pad
++    float y;
++} vui_pad_t;
++
++static inline float vui_pad_clamp(float v)
++{
++    return v < 0 ? 0 : v > 1 ? 1 : v;
++}
++
++static inline int vui_pad_in_game(const vui_context_t *vui)
++{
++    return vui->game_mode && !vui->show_hud;
++}
++
++static inline void vui_pad_point(const vui_context_t *vui, const vui_pad_t *pad, int *x, int *y)
++{
++    *x = (int) (pad->x * (vui->screen_width - 1) + 0.5f);
++    *y = (int) (pad->y * (vui->screen_height - 1) + 0.5f);
++}
++
++// cancel: let go without activating whatever menu button is under the pointer
++static inline void vui_pad_release(vui_context_t *vui, vui_pad_t *pad, int cancel)
++{
++    if (!pad->pressed) {
++        return;
++    }
++    pad->pressed = 0;
++    if (pad->pressed_in_game) {
++        vanilla_set_touch(-1, -1);
++    } else {
++        int x = -1, y = -1;
++        if (!cancel) {
++            vui_pad_point(vui, pad, &x, &y);
++        }
++        vui_process_mouseup(vui, x, y);
++    }
++}
++
++// Drop a press if the overlay or game mode changed underneath it
++static inline void vui_pad_sync(vui_context_t *vui, vui_pad_t *pad)
++{
++    if (pad->pressed && pad->pressed_in_game != vui_pad_in_game(vui)) {
++        vui_pad_release(vui, pad, 1);
++    }
++}
++
++static inline void vui_pad_finger(vui_context_t *vui, vui_pad_t *pad, float x, float y)
++{
++    pad->touching = 1;
++    pad->x = vui_pad_clamp(x);
++    pad->y = vui_pad_clamp(y);
++    if (pad->pressed && pad->pressed_in_game) {
++        int tx, ty;
++        vui_pad_point(vui, pad, &tx, &ty);
++        vanilla_set_touch(tx, ty);
++    }
++}
++
++static inline void vui_pad_lift(vui_context_t *vui, vui_pad_t *pad)
++{
++    vui_pad_release(vui, pad, 0);
++    pad->touching = 0;
++}
++
++static inline void vui_pad_click(vui_context_t *vui, vui_pad_t *pad, int down)
++{
++    if (!down) {
++        vui_pad_release(vui, pad, 0);
++        return;
++    }
++    if (!pad->touching || pad->pressed) {
++        return;
++    }
++    int x, y;
++    vui_pad_point(vui, pad, &x, &y);
++    pad->pressed = 1;
++    pad->pressed_in_game = vui_pad_in_game(vui);
++    if (pad->pressed_in_game) {
++        vanilla_set_touch(x, y);
++    } else {
++        vui_process_mousedown(vui, x, y);
++    }
++}
++
++static inline void vui_pad_reset(vui_context_t *vui, vui_pad_t *pad)
++{
++    vui_pad_release(vui, pad, 1);
++    pad->touching = 0;
++}
++
++#endif // VANILLA_UI_SDL_PAD_H
+--- /dev/null
++++ b/gui/ui/ui_sdl_pointer.h
+@@ -0,0 +1,101 @@
++#ifndef VANILLA_UI_SDL_POINTER_H
++#define VANILLA_UI_SDL_POINTER_H
++
++/*
++ * Artwork for the touchpad pointer: a white pointing hand in the menu's greys.
++ *
++ * `press` runs from 0 (hovering) to 1 (touching). As it rises the hand dips
++ * toward the screen: it shrinks slightly toward the fingertip, its shadow
++ * closes in. The fingertip never moves, so what it points at is exactly what
++ * gets touched.
++ *
++ * Pure pixel code with no SDL calls, so it can be previewed and tested.
++ */
++
++#include <math.h>
++#include <stdint.h>
++
++// Where the fingertip is inside the square image, as a fraction of its size
++#define VUI_POINTER_TIP_X 0.35f
++#define VUI_POINTER_TIP_Y 0.25f
++
++// How much of a pixel lies inside an edge that is `distance` pixels away
++static inline float vui_pointer_cover(float distance)
++{
++    const float c = 0.5f - distance;
++    return c < 0 ? 0 : c > 1 ? 1 : c;
++}
++
++// Paint one translucent layer over a premultiplied-alpha pixel
++static inline void vui_pointer_over(float px[4], float r, float g, float b, float a)
++{
++    px[0] = r / 255 * a + px[0] * (1 - a);
++    px[1] = g / 255 * a + px[1] * (1 - a);
++    px[2] = b / 255 * a + px[2] * (1 - a);
++    px[3] = a + px[3] * (1 - a);
++}
++
++// Signed distance to a thick line from (ax,ay) to (bx,by)
++static inline float vui_pointer_capsule(float x, float y, float ax, float ay, float bx, float by, float radius)
++{
++    const float dx = bx - ax, dy = by - ay;
++    float t = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
++    t = t < 0 ? 0 : t > 1 ? 1 : t;
++    return hypotf(x - ax - t * dx, y - ay - t * dy) - radius;
++}
++
++// Signed distance to a rounded rectangle centred on (cx,cy)
++static inline float vui_pointer_box(float x, float y, float cx, float cy, float half_w, float half_h, float radius)
++{
++    const float qx = fabsf(x - cx) - half_w + radius, qy = fabsf(y - cy) - half_h + radius;
++    const float inner = fmaxf(qx, qy);
++    return hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(inner, 0) - radius;
++}
++
++// The hand, in design units with the fingertip at (0,0)
++static inline float vui_pointer_hand(float x, float y)
++{
++    float d = vui_pointer_capsule(x, y, 0, 6, 0, 28, 6);              // index finger
++    d = fminf(d, vui_pointer_box(x, y, 7, 36, 14, 12, 9));            // palm
++    d = fminf(d, vui_pointer_capsule(x, y, 9, 24, 9, 32, 5));         // middle knuckle
++    d = fminf(d, vui_pointer_capsule(x, y, 17, 27, 17, 33, 4.5f));    // ring knuckle
++    return fminf(d, vui_pointer_capsule(x, y, -3, 38, -11, 28, 5));   // thumb
++}
++
++// Fill size*size RGBA bytes (straight alpha, byte order R,G,B,A)
++static inline void vui_pointer_pixels(uint8_t *rgba, int size, float press)
++{
++    const float unit = size / 80.0f;                // pixels per design unit
++    const float scale = unit * (1 - 0.12f * press); // the hand dips when pressed
++    const float lift = 1 - press;                   // height above the screen
++
++    for (int y = 0; y < size; y++) {
++        for (int x = 0; x < size; x++) {
++            const float dx = x + 0.5f - size * VUI_POINTER_TIP_X;
++            const float dy = y + 0.5f - size * VUI_POINTER_TIP_Y;
++            float px[4] = {0, 0, 0, 0};
++
++            // Shadow: farther away and softer while hovering
++            const float sx = dx - (0.8f + 2.0f * lift) * unit, sy = dy - (1.0f + 4.0f * lift) * unit;
++            const float shade = vui_pointer_hand(sx / scale, sy / scale) * scale;
++            vui_pointer_over(px, 40, 40, 55, 0.30f * vui_pointer_cover(shade / (2.0f + 3.0f * lift)));
++
++            // Dark outline, then the glossy white fill used by the buttons
++            const float hx = dx / scale, hy = dy / scale;
++            const float hand = vui_pointer_hand(hx, hy) * scale;
++            vui_pointer_over(px, 90, 90, 104, vui_pointer_cover(hand - 2.0f * unit));
++            const float down = fminf(fmaxf(hy / 48, 0), 1);
++            float grey = down < 0.66f ? 255 - 7 * down / 0.66f : 248 - 24 * fminf((down - 0.66f) / 0.215f, 1);
++            grey -= 18 * press; // shaded as it goes in
++            vui_pointer_over(px, grey, grey, grey, vui_pointer_cover(hand));
++
++            uint8_t *out = rgba + (y * size + x) * 4;
++            for (int i = 0; i < 3; i++) {
++                out[i] = px[3] > 0 ? (uint8_t) (px[i] / px[3] * 255 + 0.5f) : 0;
++            }
++            out[3] = (uint8_t) (px[3] * 255 + 0.5f);
++        }
++    }
++}
++
++#endif // VANILLA_UI_SDL_POINTER_H

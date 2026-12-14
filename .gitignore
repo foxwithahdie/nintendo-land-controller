@@ -1,0 +1,14 @@
+# Downloaded and built
+vanilla/
+build/
+dist/
+
+# Local
+CMakeUserPresets.json
+compile_commands.json
+__pycache__/
+*.pyc
+*.backup*
+logs/
+.local/
+/HANDOFF.md

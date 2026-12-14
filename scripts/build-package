@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Builds the installable package for the distribution this runs on: a .deb on
+# Debian-like systems, a .rpm on Fedora. The result goes to dist/.
+# Run it in a clean container to make a release (see docs/development.md).
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+. /etc/os-release
+if command -v dpkg-deb >/dev/null; then
+    generator=DEB
+elif command -v rpmbuild >/dev/null; then
+    generator=RPM
+else
+    echo 'Needs dpkg-deb or rpmbuild.' >&2
+    exit 1
+fi
+
+"$ROOT/scripts/fetch-vanilla"
+# A separate build folder, so this never disturbs the copy you run from source.
+build=$ROOT/build/package-$ID-$VERSION_ID
+cmake -S "$ROOT" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    -DVANILLA_BINARY_DIR="$build/vanilla"
+cmake --build "$build" --parallel
+(cd "$build" && cpack -G "$generator" -B "$build/out")
+
+mkdir -p "$ROOT/dist"
+for package in "$build"/out/*.deb "$build"/out/*.rpm; do
+    [[ -e $package ]] || continue
+    version=$(sed -n 's/^project(NintendoLand VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt")
+    name="nintendo-land-$version-$ID$VERSION_ID-x86_64.${package##*.}"
+    cp "$package" "$ROOT/dist/$name"
+    echo "Built dist/$name"
+done

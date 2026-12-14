@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Linux treats the DualSense touchpad as a mouse, which would move the desktop
+# pointer while you play. This adds a udev rule telling the desktop to ignore it
+# (the game still reads it). Needs sudo. Undo with: fix-dualsense-pointer --undo
+set -euo pipefail
+rule=/etc/udev/rules.d/72-dualsense-touchpad.rules
+if [[ ${1:-} == --undo ]]; then
+    sudo rm -f -- "$rule"
+    echo 'Removed.'
+else
+    echo 'ACTION!="remove", KERNEL=="event*", ATTRS{name}=="*DualSense Wireless Controller Touchpad", ENV{LIBINPUT_IGNORE_DEVICE}="1"' \
+        | sudo tee "$rule" >/dev/null
+    echo 'Done.'
+fi
+sudo udevadm control --reload
+echo 'Unplug the DualSense and plug it back in.'

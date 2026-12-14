@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# The launcher: checks that the computer is ready, starts Vanilla, and always
+# hands Wi-Fi back afterwards. Never invokes sudo or changes Polkit policy.
+# Runs from a source checkout or from an installed package (see docs/architecture.md).
+set -uo pipefail
+umask 077
+ROOT=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+# The first wireless interface, unless NINTENDO_LAND_WIFI names another one.
+SYS_NET=${NINTENDO_LAND_SYS_NET:-/sys/class/net} # overridden by the tests
+WIFI=${NINTENDO_LAND_WIFI:-}
+if [[ -z $WIFI ]]; then
+    for dir in "$SYS_NET"/*/wireless; do
+        [[ -d $dir ]] && { WIFI=$(basename "$(dirname "$dir")"); break; }
+    done
+fi
+WIFI=${WIFI:-wlan0}
+export NINTENDO_LAND_WIFI=$WIFI
+if [[ -f $ROOT/CMakeLists.txt ]]; then # source checkout
+    VANILLA=$ROOT/vanilla/build
+    CONTROLLER_CHECK=$ROOT/build/bin/controller-check
+    REPAIR='Choose Repair app in Nintendo Land.'
+else # installed package
+    VANILLA=$ROOT/vanilla
+    CONTROLLER_CHECK=$ROOT/bin/controller-check
+    REPAIR='Reinstall the nintendo-land package.'
+fi
+BIN=$VANILLA/bin/vanilla
+PIPE_PATTERN="^$VANILLA/bin/vanilla-pipe -local $WIFI$"
+CONFIG_HELPER=$ROOT/app/nintendo_land/config.py
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/nintendo-land
+# Starts the app window.
+app_window() { PYTHONPATH="$ROOT/app" exec /usr/bin/python3 -m nintendo_land "$@"; }
+# Give the home window and GamePad client one identity in COSMIC's dock.
+export SDL_APP_NAME='Nintendo Land'
+export SDL_VIDEO_WAYLAND_WMCLASS=io.github.foxwithahdie.NintendoLand
+export SDL_VIDEO_X11_WMCLASS=io.github.foxwithahdie.NintendoLand
+MODE=launch
+DESKTOP=0
+DESKTOP_NOTIFIED=0
+for arg in "$@"; do
+    case "$arg" in
+        --check) MODE=check ;;
+        --menu) MODE=menu ;;
+        --controller-test) MODE=controller ;;
+        --setup) MODE=setup ;;
+        --restore-wifi) MODE=restore ;;
+        --desktop) DESKTOP=1 ;;
+        -h|--help)
+            printf '%s\n' 'Usage: nintendo-land [--check|--menu|--controller-test|--restore-wifi|--setup]' \
+                'Default: fullscreen; connect to saved console 0, or show the pairing menu.' \
+                '--check only checks readiness; it does not take over Wi-Fi.' \
+                '--menu skips auto-connect so you can sync or change settings.' \
+                '--setup opens the desktop setup and troubleshooting window.'
+            exit 0 ;;
+        *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
+    esac
+done
+
+notify_failure() {
+    if (( DESKTOP && ! DESKTOP_NOTIFIED )); then
+        DESKTOP_NOTIFIED=1
+        if [[ -d $ROOT/app/nintendo_land ]]; then
+            # A detached desktop error window must not hold the session lock.
+            (exec 9>&-; app_window --message "$1" --log "$LOG") >>"$LOG" 2>&1 &
+        elif command -v notify-send >/dev/null; then
+            notify-send -u critical 'Nintendo Land needs attention' "$1" || true
+        fi
+    fi
+}
+
+# Desktop actions use a visible window for results and fixes, with no terminal.
+if [[ $MODE == setup ]] || { (( DESKTOP )) && [[ $MODE == check || $MODE == restore || $MODE == controller ]]; }; then
+    case "$MODE" in
+        setup) SETUP_ARGS=() ;;
+        controller) SETUP_ARGS=(--controller-test) ;;
+        restore) SETUP_ARGS=(--restore-wifi) ;;
+        *) SETUP_ARGS=(--check) ;;
+    esac
+    app_window "${SETUP_ARGS[@]}"
+fi
+
+if [[ $MODE == controller ]]; then
+    exec "$CONTROLLER_CHECK" --test 90
+fi
+
+mkdir -p "$STATE/logs" || exit 1
+LOG="$STATE/logs/$(date +%Y-%m-%d_%H-%M-%S)-$$-$MODE.log"
+say() { printf '%s\n' "$*" | tee -a "$LOG"; }
+fail() { say "FIX: $*"; FAILED=1; }
+
+# A second launcher must not restore Wi-Fi out from under an existing session.
+exec 9>"$STATE/session.lock"
+if ! flock -n 9; then
+    say 'Nintendo Land is already running. Close that session before starting another.'
+    notify_failure 'Nintendo Land is already open. Close it before starting another session.'
+    exit 1
+fi
+
+PREVIOUS_UUID=''
+restore_wifi() {
+    say "Returning $WIFI to NetworkManager..."
+    if ! nmcli --wait 10 device set "$WIFI" managed yes >>"$LOG" 2>&1; then
+        say "FIX: Wi-Fi restore failed. Choose Restore Wi-Fi in Nintendo Land."
+        notify_failure 'Wi-Fi needs attention. Choose Restore Wi-Fi to try again.'
+        return 1
+    fi
+    # Vanilla normally restores the old connection itself. Allow that to settle.
+    local state
+    for ((i=0; i<10; i++)); do
+        state=$(LC_ALL=C nmcli -g GENERAL.STATE device show "$WIFI" 2>>"$LOG")
+        if [[ $state == '100 '* ]]; then
+            say 'Wi-Fi is connected again.'
+            return 0
+        fi
+        [[ -z $PREVIOUS_UUID ]] && break
+        sleep 1
+    done
+    if [[ -n $PREVIOUS_UUID ]]; then
+        say 'Reconnecting the previous Wi-Fi connection...'
+        if nmcli --wait 20 connection up uuid "$PREVIOUS_UUID" ifname "$WIFI" >>"$LOG" 2>&1; then
+            say 'Previous Wi-Fi connection restored.'
+            return 0
+        fi
+        say 'FIX: Wi-Fi is managed again, but reconnect failed. Choose your network in Wi-Fi settings.'
+        notify_failure 'Choose your Wi-Fi network in the laptop settings.'
+        return 1
+    fi
+    say 'Wi-Fi is managed again. Choose a saved network in Wi-Fi settings if needed.'
+}
+
+if [[ $MODE == restore ]]; then
+    restore_wifi
+    exit $?
+fi
+
+say "Nintendo Land readiness check — $(date --iso-8601=seconds)"
+FAILED=0
+for tool in nmcli python3 pkexec; do
+    command -v "$tool" >/dev/null || fail "Missing $tool. Ask for help installing it; this launcher does not use sudo."
+done
+[[ -x $BIN && -x $VANILLA/bin/vanilla-pipe ]] || fail "Vanilla binaries are missing. $REPAIR"
+[[ -d $VANILLA/share/vanilla/assets ]] || fail "Vanilla's assets are missing. $REPAIR"
+[[ -d $SYS_NET/$WIFI/wireless ]] || fail "Wi-Fi interface $WIFI is missing. Turn on the laptop Wi-Fi."
+if pgrep -f "$PIPE_PATTERN" >/dev/null; then
+    fail 'A previous Wii U helper is still running. Close the GamePad window and wait a few seconds. If it persists, restart the laptop before trying again.'
+fi
+for rf in "$SYS_NET/$WIFI"/phy80211/rfkill*; do
+    [[ -d $rf ]] || continue
+    [[ $(cat "$rf/soft") == 0 ]] || fail 'Wi-Fi is blocked. Turn off airplane mode and enable Wi-Fi in settings.'
+    [[ $(cat "$rf/hard") == 0 ]] || fail 'Wi-Fi is hardware-blocked. Check the laptop wireless key or BIOS setting.'
+done
+if command -v nmcli >/dev/null; then
+    [[ $(nmcli radio wifi 2>>"$LOG") == enabled ]] || fail 'Enable Wi-Fi in the laptop settings.'
+    [[ $(nmcli -g WIFI-PROPERTIES.5GHZ device show "$WIFI" 2>>"$LOG") == yes ]] || \
+        fail 'This Wi-Fi interface does not report 5 GHz support, which the Wii U connection requires.'
+    [[ $(nmcli -g GENERAL.NM-MANAGED device show "$WIFI" 2>>"$LOG") == yes ]] || \
+        fail 'Wi-Fi is not managed by NetworkManager. Choose Restore Wi-Fi in Nintendo Land.'
+fi
+[[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || fail 'Run this from your logged-in desktop session.'
+if [[ -x $CONTROLLER_CHECK ]]; then
+    "$CONTROLLER_CHECK" --check 2>&1 | tee -a "$LOG" || FAILED=1
+else
+    fail "The controller diagnostic is missing. $REPAIR"
+fi
+CONFIG_INFO=$(python3 "$CONFIG_HELPER" --status 2>>"$LOG") || \
+    fail "Vanilla config could not be read. See $LOG; your config was kept."
+if (( FAILED )); then
+    say "Readiness check failed. Details: $LOG"
+    notify_failure 'A readiness check needs attention before you can play.'
+    exit 1
+fi
+mapfile -t CONFIG_FIELDS <<<"$CONFIG_INFO"
+# controller-check printed "CONTROLLER: vvvv:pppp Name"; make Vanilla open that
+# one even if another controller is also plugged in.
+VANILLA_CONTROLLER=$(sed -n 's/^CONTROLLER: \([0-9a-f]\{4\}:[0-9a-f]\{4\}\) .*/\1/p' "$LOG" | tail -n 1)
+export VANILLA_CONTROLLER
+say "Config: ${CONFIG_FIELDS[0]}"
+say "Saved consoles: ${CONFIG_FIELDS[1]}"
+say 'Readiness check passed. Physical input testing and a real Wii U session are separate checks.'
+if [[ $MODE == check ]]; then
+    if (( DESKTOP )) && command -v notify-send >/dev/null; then
+        notify-send 'Nintendo Land is ready to launch' "Preflight passed. Log: $LOG" || true
+    fi
+    exit 0
+fi
+
+CONFIG_INFO=$(python3 "$CONFIG_HELPER" --prepare 2>>"$LOG") || {
+    say "Could not prepare Vanilla settings. See $LOG"
+    notify_failure 'The saved settings could not be prepared. Your existing settings were kept.'
+    exit 1
+}
+mapfile -t CONFIG_FIELDS <<<"$CONFIG_INFO"
+ARGS=(-f)
+if [[ $MODE != menu && ${CONFIG_FIELDS[1]} -gt 0 ]]; then
+    ARGS+=(-a 0)
+    say 'Auto-connecting to saved console 0.'
+else
+    say 'Opening Vanilla menu. Use Sync for the first pairing.'
+fi
+PREVIOUS_UUID=$(nmcli -g GENERAL.CON-UUID device show "$WIFI" 2>>"$LOG")
+[[ $PREVIOUS_UUID == -- ]] && PREVIOUS_UUID=''
+APP_PID=''
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM HUP
+    if [[ -n $APP_PID ]] && kill -0 "$APP_PID" 2>/dev/null; then
+        kill -TERM "$APP_PID" 2>/dev/null || true
+        for ((i=0; i<8; i++)); do
+            kill -0 "$APP_PID" 2>/dev/null || break
+            sleep 1
+        done
+        if kill -0 "$APP_PID" 2>/dev/null; then
+            kill -KILL "$APP_PID" 2>/dev/null || true
+        fi
+        wait "$APP_PID" 2>/dev/null || true
+    fi
+    # On a GUI crash the helper sees stdin EOF and releases the device itself.
+    # Give it a bounded cleanup window before the fallback NM command.
+    for ((i=0; i<10; i++)); do
+        pgrep -f "$PIPE_PATTERN" >/dev/null || break
+        sleep 1
+    done
+    if ! restore_wifi; then
+        (( status == 0 )) && status=1
+    fi
+    say "Session ended (status $status). Log: $LOG"
+    (( status == 0 )) || notify_failure "Nintendo Land closed unexpectedly (status $status). Wi-Fi recovery was attempted."
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+say "Session log: $LOG"
+say 'Keep Vanilla’s normal password prompt. Escape toggles the game overlay; F11 toggles fullscreen.'
+# Do not let the app/helper inherit the lock descriptor.
+(exec 9>&-; exec "$BIN" "${ARGS[@]}") >>"$LOG" 2>&1 &
+APP_PID=$!
+say "Vanilla PID: $APP_PID"
+wait "$APP_PID"
+STATUS=$?
+APP_PID=''
+exit "$STATUS"

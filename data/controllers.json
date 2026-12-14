@@ -1,0 +1,16 @@
+[
+  {
+    "id": "057e:2009",
+    "name": "Switch Pro Controller",
+    "style": "nintendo",
+    "hint": "Use the laptop touchpad on the GamePad screen. Esc opens the menu.",
+    "test": "Press every button, including Home and Capture. Circle both sticks, pull ZL and ZR, then tilt and turn the controller."
+  },
+  {
+    "id": "054c:0ce6",
+    "name": "DualSense",
+    "style": "playstation",
+    "hint": "Rest a finger on the pad to aim, press down to touch. Mute opens the menu.",
+    "test": "Press every button, including PS and Mute. Circle both sticks and pull L2 and R2. Slide a finger to all four edges of the pad, press it down, then tilt and turn the controller."
+  }
+]

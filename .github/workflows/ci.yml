@@ -1,0 +1,17 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/install-dependencies --install --yes
+      - run: sudo apt-get install -y xvfb
+      - run: scripts/fetch-vanilla
+      - run: cmake --preset release
+      - run: cmake --build --preset release
+      - run: xvfb-run -a ctest --preset release

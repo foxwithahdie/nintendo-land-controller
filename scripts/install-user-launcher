@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Add Nintendo Land to the app menu and put `nintendo-land` in ~/.local/bin.
+
+The menu entry is generated for wherever this folder lives, so run this again
+if you move it. No root access is needed.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+APP_ID = "io.github.foxwithahdie.NintendoLand"
+ROOT = Path(__file__).resolve().parent.parent
+LAUNCHER = ROOT / "nintendo-land"
+DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+APPLICATIONS = DATA / "applications"
+COMMAND = Path.home() / ".local/bin/nintendo-land"
+
+
+def entry() -> str:
+    text = (ROOT / "data/nintendo-land.desktop.in").read_text()
+    return text.replace("@LAUNCHER@", str(LAUNCHER)).replace("@ICON@", str(ROOT / "data/nintendo-land.svg"))
+
+
+def retire_old_entries() -> None:
+    """Earlier versions installed other entries; set ours aside so search shows one app."""
+    for old in APPLICATIONS.glob("*.desktop"):
+        if old.name == f"{APP_ID}.desktop":
+            continue
+        try:
+            if str(LAUNCHER) in old.read_text():
+                old.rename(old.with_name(old.name + ".backup"))
+                print(f"Set aside old menu entry: {old.name}")
+        except (OSError, UnicodeDecodeError):
+            continue
+
+
+def main() -> None:
+    APPLICATIONS.mkdir(parents=True, exist_ok=True)
+    COMMAND.parent.mkdir(parents=True, exist_ok=True)
+    if COMMAND.is_symlink() or COMMAND.exists():
+        if not COMMAND.is_symlink() or COMMAND.resolve() != LAUNCHER:
+            raise SystemExit(f"Keeping existing {COMMAND}; move it aside, then run this again.")
+    else:
+        COMMAND.symlink_to(LAUNCHER)
+    retire_old_entries()
+    desktop = APPLICATIONS / f"{APP_ID}.desktop"
+    desktop.write_text(entry())
+    desktop.chmod(0o644)
+    if shutil.which("desktop-file-validate"):
+        subprocess.run(["desktop-file-validate", str(desktop)], check=True)
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(APPLICATIONS)], check=True)
+    print(f"Added to the app menu. Command: {COMMAND}")
+
+
+if __name__ == "__main__":
+    main()

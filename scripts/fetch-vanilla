@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Downloads the pinned version of Vanilla into vanilla/ and applies our patches.
+# Safe to run again. VANILLA_REPO can point at a local mirror.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+VANILLA_REPO=${VANILLA_REPO:-https://github.com/vanilla-wiiu/vanilla.git}
+VANILLA_COMMIT=9f205694e2f940278ae335adb370c8b660aa7195
+VANILLA=$ROOT/vanilla
+PATCHES=(sync-cancel-wifi window-title dualsense) # order matters
+
+[[ -d $VANILLA/.git ]] || git clone "$VANILLA_REPO" "$VANILLA"
+if [[ $(git -C "$VANILLA" rev-parse HEAD) != "$VANILLA_COMMIT" ]]; then
+    git -C "$VANILLA" checkout -q "$VANILLA_COMMIT"
+fi
+git -C "$VANILLA" submodule update --init --recursive
+
+# ui_sdl_pad.h only exists once the patches are in
+if [[ -f $VANILLA/gui/ui/ui_sdl_pad.h ]]; then
+    echo 'Patches already applied.'
+else
+    for name in "${PATCHES[@]}"; do
+        git -C "$VANILLA" apply "$ROOT/patches/$name.patch"
+        echo "Applied $name"
+    done
+fi

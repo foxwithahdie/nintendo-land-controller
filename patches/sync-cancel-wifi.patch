@@ -1,0 +1,56 @@
+diff --git a/gui/menu/menu_sync.c b/gui/menu/menu_sync.c
+index ede04f7..fc70163 100644
+--- a/gui/menu/menu_sync.c
++++ b/gui/menu/menu_sync.c
+@@ -12,6 +12,7 @@
+ #include "menu_common.h"
+ #include "menu_game.h"
+ #include "menu_main.h"
++#include "pipemgmt.h"
+ #include "ui/ui_anim.h"
+ #include "ui/ui_util.h"
+ 
+@@ -45,19 +46,29 @@ static int vpi_wrong_reg_dom = 0;
+ #define DOT_COUNT 9
+ static int dots[DOT_COUNT];
+ 
++static void leave_sync_for_main(vui_context_t *vui, int layer)
++{
++    // UNBIND stops the sync operation, but the local helper still owns Wi-Fi
++    // until it exits. Release it before returning to the main menu. A later
++    // Sync or Connect starts it again through vpi_menu_start_pipe.
++    vanilla_stop();
++    vpi_stop_pipe();
++    vui_transition_fade_layer_out(vui, layer, vpi_menu_main, (void *) (intptr_t) 1);
++}
++
+ void vpi_sync_menu_back_action(vui_context_t *vui, int btn, void *v)
+ {
+-    vui_transition_fade_layer_out(vui, (int) (intptr_t) v, vpi_menu_main, (void *) (intptr_t) 1);
++    leave_sync_for_main(vui, (int) (intptr_t) v);
+ }
+ 
+-void sync_return_to_main(vui_context_t *vui, int button, void *data)
++static void sync_error_acknowledged(vui_context_t *vui, int button, void *data)
+ {
+-    vui_transition_fade_layer_out(vui, sync_fglayer, vpi_menu_sync, (void *) (intptr_t) 1);
++    leave_sync_for_main(vui, sync_fglayer);
+ }
+ 
+ void vpi_sync_show_error(vui_context_t *vui, void *data)
+ {
+-    sync_fglayer = vpi_menu_show_error(vui, (intptr_t) data, 1, sync_return_to_main, 0);
++    sync_fglayer = vpi_menu_show_error(vui, (intptr_t) data, 1, sync_error_acknowledged, 0);
+ }
+ 
+ int intpow(int x, unsigned int p)
+@@ -140,8 +151,7 @@ void sync_animation_step(vui_context_t *ctx, int64_t time, void *userdata)
+ 
+ void cancel_sync(vui_context_t *vui, int button, void *v)
+ {
+-    vanilla_stop();
+-    sync_return_to_main(vui, button, 0);
++    leave_sync_for_main(vui, sync_fglayer);
+ }
+ 
+ void start_syncing(vui_context_t *vui, void *v)

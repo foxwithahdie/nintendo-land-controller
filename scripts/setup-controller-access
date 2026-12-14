@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Lets the logged-in user read motion and touchpad data from the supported
+# controllers. Some distributions already allow this; the rule does no harm there.
+# The rule is generated from data/controllers.json by the build. Needs sudo.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+name=70-nintendo-land-controllers.rules
+if [[ ! -f $ROOT/build/$name ]]; then
+    echo 'Build first: ./install.sh --build-only' >&2
+    exit 1
+fi
+sudo install -m 644 "$ROOT/build/$name" "/etc/udev/rules.d/$name"
+sudo udevadm control --reload
+echo 'Done. Replug your controller.'
